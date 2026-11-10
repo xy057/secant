@@ -453,6 +453,9 @@ MainComponent::MainComponent()
     addAndMakeVisible (workersSlider);
 
     ksBaseEdit.setText ("C-2");
+    // JUCE centres single-line text below the top indent: without one it sits in the middle of the field
+    ksBaseEdit.setIndents (4, 0);
+    rrResetKeyEdit.setIndents (4, 0);
     ksBaseEdit.setTooltip ("Keyswitch of articulation #1. Articulation n uses base + n - 1. "
                            "Double-click a KS cell to override one.");
     ksBaseEdit.onTextChange = [this] { table.updateContent(); table.repaint(); };
@@ -689,6 +692,29 @@ void MainComponent::paintOverChildren (juce::Graphics& g)
     g.fillPath (corners);
     g.setColour (p.border);
     g.drawRoundedRectangle (r.reduced (0.5f), radius, 1.0f);
+
+    // an empty table says what fills it
+    if (rows.empty())
+    {
+        const auto body = table.getBounds().withTrimmedTop (table.getHeaderHeight()).toFloat();
+        const auto hint = emptyTableHint();
+        g.setColour (p.textSecondary);
+        g.setFont (ui::font (14.0f, true));
+        g.drawText (hint.first, body.withTrimmedBottom (body.getHeight() / 2.0f - 2.0f).withTrimmedTop (body.getHeight() / 2.0f - 24.0f),
+                    juce::Justification::centredBottom);
+        g.setColour (p.textTertiary);
+        g.setFont (ui::font (13.0f));
+        g.drawText (hint.second, body.withTrimmedTop (body.getHeight() / 2.0f + 4.0f).withHeight (20.0f), juce::Justification::centredTop);
+    }
+}
+
+std::pair<juce::String, juce::String> MainComponent::emptyTableHint() const
+{
+    if (collection.instruments.empty())
+        return { "No preset open", utf8 ("Open a preset with the instrument\xe2\x80\x99s articulations, or click New to list them yourself.") };
+    if (instrumentIndex < 0)
+        return { "No instrument chosen", "Choose the instrument you loaded in the plugin." };
+    return { "No articulations", "Add one with +, then double-click a cell to edit it." };
 }
 
 void MainComponent::lookAndFeelChanged()
@@ -703,8 +729,7 @@ void MainComponent::lookAndFeelChanged()
     rrResetKeyEdit.setTextToShowWhenEmpty ("none", p.textTertiary);
     ksBaseEdit.setJustification (juce::Justification::centred);
     rrResetKeyEdit.setJustification (juce::Justification::centred);
-    logView.setColour (juce::TextEditor::textColourId, p.textSecondary);
-    logView.applyColourToAllText (p.textSecondary);
+    rebuildLogView();
     refreshNextStep();
     updateAppearanceButtons();
     table.updateContent();
@@ -763,13 +788,13 @@ void MainComponent::resized()
         line.removeFromLeft (6);
         savePresetButton.setBounds (line.removeFromLeft (68));
         line.removeFromLeft (14);
-        instrumentBox.setBounds (line.removeFromLeft (juce::jmin (300, line.getWidth() / 2)));
-        line.removeFromLeft (6);
-        addInstrumentButton.setBounds (line.removeFromLeft (30));
-        line.removeFromLeft (1);
-        removeInstrumentButton.setBounds (line.removeFromLeft (30));
-        line.removeFromLeft (14);
-        presetLabel.setBounds (line);
+        // the instrument box takes the rest of the line; the preset's name and state are in the card title
+        removeInstrumentButton.setBounds (line.removeFromRight (30));
+        line.removeFromRight (1);
+        addInstrumentButton.setBounds (line.removeFromRight (30));
+        line.removeFromRight (6);
+        instrumentBox.setBounds (line);
+        presetLabel.setBounds (ra.getX() + cardPad, ra.getBottom() - 4, ra.getWidth() - 2 * cardPad, 0); // collapsed
     }
     area.removeFromTop (cardGap);
 
@@ -1133,8 +1158,13 @@ void MainComponent::updatePresetLabel()
     if (collection.instruments.empty())
     {
         presetLabel.setText ("No preset", juce::dontSendNotification);
+        presetGroup.setText ("2. Preset");
         return;
     }
+    const int n = (int) collection.instruments.size();
+    presetGroup.setText ("2. Preset: " + (collection.name.isNotEmpty() ? collection.name : juce::String ("Untitled")) + utf8 ("  \xc2\xb7  ")
+                         + juce::String (n) + (n == 1 ? " instrument" : " instruments")
+                         + (presetModified ? utf8 ("  \xc2\xb7  unsaved changes") : juce::String()));
     presetLabel.setText ((collection.name.isNotEmpty() ? collection.name : juce::String ("Untitled")) + (presetModified ? " *" : "")
                              + "  (" + juce::String ((int) collection.instruments.size()) + " instruments)",
                          juce::dontSendNotification);
@@ -1492,7 +1522,8 @@ void MainComponent::paintCell (juce::Graphics& g, int row, int col, int w, int h
         case colProgress:
             if (r.planIdx >= 0)
             {
-                const auto done = store.doneJobsFor (r.planIdx), total = store.totalJobsFor (r.planIdx);
+                const auto sum = store.summaryFor (r.planIdx);
+                const auto done = sum.done, total = sum.total;
                 const float frac = total > 0 ? (float) done / (float) total : 0.0f;
                 // a thin line under the count
                 const juce::Rectangle<float> track (6.0f, (float) h - 7.0f, (float) (w - 12), 2.0f);
@@ -1507,10 +1538,11 @@ void MainComponent::paintCell (juce::Graphics& g, int row, int col, int w, int h
         case colMedian:
             if (r.planIdx >= 0)
             {
-                const auto m = store.medianPrimaryFor (r.planIdx);
+                const auto sum = store.summaryFor (r.planIdx);
+                const auto m = sum.median;
                 if (! std::isnan (m))
                     text = juce::String (m, 2);
-                const auto lm = store.medianLegatoFor (r.planIdx);
+                const auto lm = sum.legatoMedian;
                 if (! std::isnan (lm))
                     text << (text.isEmpty() ? "" : " | ") << "L " << juce::String (lm, 1);
             }
@@ -2111,7 +2143,13 @@ void MainComponent::timerCallback()
                  + ", workers " + juce::String ((int) std::count_if (workers.begin(), workers.end(), [] (auto& w) { return ! w->finished(); }))
                  + " " + eta);
         }
-        table.repaint();
+        // the table's live columns change only when results arrive (a job finishes): repainting it on
+        // every tick re-ran its per-row statistics ten times a second for nothing
+        if (const auto rev = store.revision(); rev != shownRevision)
+        {
+            shownRevision = rev;
+            table.repaint();
+        }
 
         if (! creatingWorkers && std::all_of (workers.begin(), workers.end(), [] (auto& w) { return w->finished(); }))
             finishRun();
@@ -2143,6 +2181,11 @@ void MainComponent::updateEnablement()
 
 void MainComponent::refreshNextStep()
 {
+    if (const auto hint = rows.empty() ? emptyTableHint().first : juce::String(); hint != shownEmptyHint)
+    {
+        shownEmptyHint = hint;
+        repaint (table.getBounds());
+    }
     const bool busy = running || creatingWorkers;
     const auto missing = missingStep();
     nextStepLabel.setText (busy ? utf8 ("Running…")
@@ -2167,10 +2210,37 @@ juce::String MainComponent::missingStep() const
     return {};
 }
 
-void MainComponent::log (const juce::String& line)
+void MainComponent::appendToLogView (const juce::String& line)
 {
+    // problems stand out from the routine lines; results are marked as done
+    const auto& p = ui::colours();
+    const bool problem = line.contains ("Warning") || line.contains ("Couldn't") || line.contains ("Can't")
+                         || line.startsWith ("Invalid") || line.contains ("failed");
+    const bool result = line.startsWith ("Finished") || line.startsWith ("Saved") || line.startsWith ("Exported");
+    logView.setColour (juce::TextEditor::textColourId, problem ? p.warn : result ? p.text : p.textSecondary);
     logView.moveCaretToEnd();
     logView.insertTextAtCaret (line + "\n");
+}
+
+void MainComponent::rebuildLogView()
+{
+    logView.clear();
+    for (auto& l : logLines)
+        appendToLogView (l);
+}
+
+void MainComponent::log (const juce::String& line)
+{
+    logLines.push_back (line);
+    // trimmed in batches: rebuilding the view per line would cost more than the lines it saves
+    if (logLines.size() > maxLogLines + 300)
+    {
+        while (logLines.size() > maxLogLines)
+            logLines.pop_front();
+        rebuildLogView();
+    }
+    else
+        appendToLogView (line);
 
     // mirror to a file so a session can be followed from outside the app
     if (logFile == nullptr)

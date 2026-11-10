@@ -3,6 +3,7 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "Planning.h"
 #include "RenderWorker.h"
+#include <deque>
 
 // Workflow:
 //  1. pick a VST3 instrument (any player; SINE Player gets extra support), load it, open its editor and load the
@@ -129,6 +130,7 @@ private:
     juce::File lastResultFile, runStateFile;
     std::unique_ptr<juce::FileOutputStream> logFile; // ~/Documents/Secant/Logs/latest.log
     double lastStatusLogMs = 0.0;
+    uint64_t shownRevision = 0; // ResultStore::revision() the table last painted
 
     // ---- widgets
     juce::GroupComponent pluginGroup { {}, "1. Plugin" }, presetGroup { {}, "2. Preset" }, settingsGroup { {}, "3. Settings" };
@@ -169,8 +171,15 @@ private:
     juce::ProgressBar progressBar { progress };
     juce::Label etaLabel, nextStepLabel;
     juce::String missingStep() const; // empty when ready to run
+    std::pair<juce::String, juce::String> emptyTableHint() const; // title + line drawn in an empty table
+    juce::String shownEmptyHint;
     void refreshNextStep();
     juce::TextEditor logView;
+    // the lines logView shows: the newest maxLogLines (a long run logs thousands; the file keeps them all)
+    std::deque<juce::String> logLines;
+    static constexpr size_t maxLogLines = 1500;
+    void appendToLogView (const juce::String& line);
+    void rebuildLogView(); // after trimming, and when the palette changes
 
     // appearance: System / Light / Dark (top right of the settings card); hidden without the app's Theme (tests)
     juce::TextButton appearanceButtons[3] { juce::TextButton { "System" }, juce::TextButton { "Light" }, juce::TextButton { "Dark" } };

@@ -293,9 +293,17 @@ double similarityLagged (const juce::AudioBuffer<float>& a, const juce::AudioBuf
     const int hi = juce::jmin (a.getNumSamples(), b.getNumSamples() - maxLag, start + numSamples);
     double best = -2.0;
     bestLag = 0;
+    // a's energy over the window doesn't depend on the lag
+    double aa = 0;
+    for (int c = 0; c < chans; ++c)
+    {
+        auto* x = a.getReadPointer (c);
+        for (int n = lo; n < hi; ++n)
+            aa += (double) x[n] * x[n];
+    }
     for (int lag = -maxLag; lag <= maxLag; ++lag)
     {
-        double ab = 0, aa = 0, bb = 0;
+        double ab = 0, bb = 0;
         for (int c = 0; c < chans; ++c)
         {
             auto* x = a.getReadPointer (c);
@@ -304,7 +312,6 @@ double similarityLagged (const juce::AudioBuffer<float>& a, const juce::AudioBuf
             {
                 const double u = x[n], v = y[n + lag];
                 ab += u * v;
-                aa += u * u;
                 bb += v * v;
             }
         }

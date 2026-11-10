@@ -326,6 +326,7 @@ void Theme::positionComboBoxText (juce::ComboBox& box, juce::Label& label)
     const int left = isCell ? 1 : 6;
     label.setBounds (left, 1, box.getWidth() - left - (isCell ? 16 : 22), box.getHeight() - 2);
     label.setFont (getComboBoxFont (box));
+    label.setMinimumHorizontalScale (1.0f); // a long name ends in an ellipsis rather than squeezed glyphs
 }
 
 void Theme::drawPopupMenuBackground (juce::Graphics& g, int width, int height)

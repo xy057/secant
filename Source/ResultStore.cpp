@@ -70,6 +70,9 @@ void ResultStore::reset (std::vector<ArticulationPlan> p, const RunSettings& s, 
     series.assign (plans.size(), {});
     legato.assign (plans.size(), {});
     jobsDonePer.assign (plans.size(), 0);
+    summaries.assign (plans.size(), {});
+    summaryStale.assign (plans.size(), 1);
+    ++rev;
     total = 0;
     for (size_t i = 0; i < plans.size(); ++i)
         total += totalJobsForLocked (i);
@@ -98,6 +101,7 @@ void ResultStore::addJob (int planIdx, std::vector<Hit>&& hs, std::vector<Series
     sd.insert (sd.end(), ss.begin(), ss.end());
     ++jobsDonePer[(size_t) planIdx];
     ++done;
+    resultsChanged ((size_t) planIdx);
 }
 
 void ResultStore::addLegatoJob (int planIdx, std::vector<LegatoHit>&& ts)
@@ -108,6 +112,7 @@ void ResultStore::addLegatoJob (int planIdx, std::vector<LegatoHit>&& ts)
     dst.insert (dst.end(), std::make_move_iterator (ts.begin()), std::make_move_iterator (ts.end()));
     ++jobsDonePer[(size_t) planIdx];
     ++done;
+    resultsChanged ((size_t) planIdx);
 }
 
 void ResultStore::setSineInfo (const SineState& st, const juce::StringArray& notes)
@@ -154,16 +159,29 @@ void ResultStore::addWarning (const juce::String& w)
     warnings.addIfNotAlreadyThere (w);
 }
 
-int64_t ResultStore::doneJobsFor (int planIdx) const
+void ResultStore::resultsChanged (size_t planIdx)
 {
-    const juce::ScopedLock sl (lock);
-    return jobsDonePer[(size_t) planIdx];
+    summaryStale[planIdx] = 1;
+    ++rev;
 }
 
-int64_t ResultStore::totalJobsFor (int planIdx) const
+ResultStore::PlanSummary ResultStore::summaryFor (int planIdx) const
 {
     const juce::ScopedLock sl (lock);
-    return totalJobsForLocked ((size_t) planIdx);
+    if (planIdx < 0 || planIdx >= (int) plans.size())
+        return {};
+    const auto i = (size_t) planIdx;
+    if (summaryStale[i])
+    {
+        auto& s = summaries[i];
+        s.done = jobsDonePer[i];
+        s.total = totalJobsForLocked (i);
+        s.rr = rrSummaryLocked (i);
+        s.median = medianPrimaryLocked (i);
+        s.legatoMedian = medianLegatoLocked (i);
+        summaryStale[i] = 0;
+    }
+    return summaries[i];
 }
 
 int64_t ResultStore::legatoTransitionsFor (int planIdx) const
@@ -172,11 +190,10 @@ int64_t ResultStore::legatoTransitionsFor (int planIdx) const
     return (int64_t) legato[(size_t) planIdx].size();
 }
 
-double ResultStore::medianLegatoFor (int planIdx) const
+double ResultStore::medianLegatoLocked (size_t planIdx) const
 {
-    const juce::ScopedLock sl (lock);
     std::vector<double> v;
-    for (auto& t : legato[(size_t) planIdx])
+    for (auto& t : legato[planIdx])
         if (t.result.valid || (t.source == t.target && t.result.diffValid))
             v.push_back (t.result.get (t.source == t.target ? juce::String ("diffAttackEnd") : settings.legatoPrimary));
     if (v.empty())
@@ -184,12 +201,11 @@ double ResultStore::medianLegatoFor (int planIdx) const
     return Stats::of (std::move (v)).median;
 }
 
-juce::String ResultStore::rrSummaryFor (int planIdx) const
+juce::String ResultStore::rrSummaryLocked (size_t planIdx) const
 {
-    const juce::ScopedLock sl (lock);
     int lo = std::numeric_limits<int>::max(), hi = 0;
     bool open = false;
-    for (auto& sr : series[(size_t) planIdx])
+    for (auto& sr : series[planIdx])
     {
         if (sr.silent || sr.fastRepetition)
             continue;
@@ -206,13 +222,12 @@ juce::String ResultStore::rrSummaryFor (int planIdx) const
     return (lo == hi ? juce::String (lo) : juce::String (lo) + "-" + juce::String (hi)) + (open ? "+?" : "");
 }
 
-double ResultStore::medianPrimaryFor (int planIdx) const
+double ResultStore::medianPrimaryLocked (size_t planIdx) const
 {
-    const juce::ScopedLock sl (lock);
-    auto& plan = plans[(size_t) planIdx];
+    auto& plan = plans[planIdx];
     auto method = settings.timing.at (plan.category).primaryMethod;
     std::vector<double> v;
-    for (auto& h : hits[(size_t) planIdx])
+    for (auto& h : hits[planIdx])
         if (h.onset.valid && h.isOriginal() && ! h.fastRepetition && ! h.tailContaminated)
             v.push_back (h.onset.get (method));
     if (v.empty())

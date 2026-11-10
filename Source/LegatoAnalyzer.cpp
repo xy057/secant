@@ -1,21 +1,10 @@
 #include "LegatoAnalyzer.h"
 #include "OnsetAnalyzer.h"
-#include <juce_dsp/juce_dsp.h>
-#include <map>
 
 namespace tp
 {
 namespace
 {
-    juce::dsp::FFT& fftFor (int order)
-    {
-        thread_local std::map<int, std::unique_ptr<juce::dsp::FFT>> ffts;
-        auto& f = ffts[order];
-        if (f == nullptr)
-            f = std::make_unique<juce::dsp::FFT> (order);
-        return *f;
-    }
-
     double median (std::vector<double> v)
     {
         if (v.empty())
@@ -74,13 +63,35 @@ std::vector<PitchFrame> trackPitch (const juce::AudioBuffer<float>& buffer, int 
     for (size_t n = 0; n < x.size(); ++n)
         prefix[n + 1] = prefix[n] + x[n] * x[n];
 
-    int order = 1;
-    while ((1 << order) < W + maxTau)
-        ++order;
-    const int N = 1 << order;
-    auto& fft = fftFor (order);
-    std::vector<juce::dsp::Complex<float>> a ((size_t) N), b ((size_t) N), A ((size_t) N), B ((size_t) N);
-    std::vector<double> dn ((size_t) maxTau + 1);
+    // r[tau] = sum_{j<W} x[s+j] x[s+j+tau] for the frame starting at s. Frames overlap all but one hop, so r
+    // slides from frame to frame (the hop's leaving samples out, its entering samples in: 2 x hop x maxTau
+    // multiply-adds instead of three FFTs per frame). In double it is more exact than the float FFT it
+    // replaces; it is computed afresh every few windows so rounding can't build up over a long render.
+    std::vector<double> r ((size_t) maxTau + 1, 0.0), dn ((size_t) maxTau + 1);
+    const auto lags = (size_t) maxTau + 1;
+    int rAt = -1;       // frame start r belongs to (-1 = none yet)
+    int slid = 0;       // samples slid since r was last computed afresh
+    auto accumulate = [&] (int j, double sign) {
+        juce::FloatVectorOperations::addWithMultiply (r.data(), x.data() + j, sign * x[(size_t) j], lags);
+    };
+    auto autocorrelationAt = [&] (int s) {
+        if (rAt >= 0 && s > rAt && 2 * (s - rAt) < W && slid < 4 * W)
+        {
+            for (int j = rAt; j < s; ++j)
+                accumulate (j, -1.0);
+            for (int j = rAt + W; j < s + W; ++j)
+                accumulate (j, 1.0);
+            slid += s - rAt;
+        }
+        else if (s != rAt)
+        {
+            std::fill (r.begin(), r.end(), 0.0);
+            for (int j = s; j < s + W; ++j)
+                accumulate (j, 1.0);
+            slid = 0;
+        }
+        rAt = s;
+    };
     const double silence = std::pow (10.0, p.silenceDb / 20.0);
 
     // probe windows in samples of lag
@@ -104,16 +115,7 @@ std::vector<PitchFrame> trackPitch (const juce::AudioBuffer<float>& buffer, int 
             frames.push_back (f);
             continue;
         }
-        for (int n = 0; n < N; ++n)
-        {
-            a[(size_t) n] = { n < W ? (float) x[(size_t) (s + n)] : 0.0f, 0.0f };
-            b[(size_t) n] = { n < W + maxTau ? (float) x[(size_t) (s + n)] : 0.0f, 0.0f };
-        }
-        fft.perform (a.data(), A.data(), false);
-        fft.perform (b.data(), B.data(), false);
-        for (int k = 0; k < N; ++k)
-            A[(size_t) k] = std::conj (A[(size_t) k]) * B[(size_t) k];
-        fft.perform (A.data(), a.data(), true); // a[tau] = sum_j x[s+j] x[s+j+tau]
+        autocorrelationAt (s);
 
         // cumulative-mean-normalised difference d'(tau)
         double running = 0;
@@ -121,7 +123,7 @@ std::vector<PitchFrame> trackPitch (const juce::AudioBuffer<float>& buffer, int 
         for (int tau = 1; tau <= maxTau; ++tau)
         {
             const double et = prefix[(size_t) (s + tau + W)] - prefix[(size_t) (s + tau)];
-            const double d = juce::jmax (0.0, e0 + et - 2.0 * (double) a[(size_t) tau].real());
+            const double d = juce::jmax (0.0, e0 + et - 2.0 * r[(size_t) tau]);
             running += d;
             dn[(size_t) tau] = running > 0 ? d * tau / running : 1.0;
         }
@@ -487,12 +489,18 @@ LegatoResult analyseLegato (const juce::AudioBuffer<float>& withB, const juce::A
             const double a = o.t - o.half, b = o.t + o.half;
             return 1.0 + (F (b, t1, t2) - F (a, t1, t2)) / (b - a);
         };
-        // best start level for a given ramp is linear least squares: s1 = sum(yQ) / sum(Q^2)
+        // best start level for a given ramp is linear least squares: s1 = sum(yQ) / sum(Q^2).
+        // The grid search below calls this thousands of times: each frame's Q is computed once per call
+        // (a frame whose window ends before the ramp starts sees only the start level: Q = 1 exactly)
+        std::vector<double> qs;
         auto fit = [&] (double t1, double t2, double& s1) {
+            qs.resize (obs.size());
             double yq = 0, qq = 0;
-            for (auto& o : obs)
+            for (size_t i = 0; i < obs.size(); ++i)
             {
-                const double q = Qof (o, t1, t2);
+                const auto& o = obs[i];
+                const double q = o.t + o.half <= t1 ? 1.0 : Qof (o, t1, t2);
+                qs[i] = q;
                 yq += o.y * q;
                 qq += q * q;
             }
@@ -501,9 +509,9 @@ LegatoResult analyseLegato (const juce::AudioBuffer<float>& withB, const juce::A
                 s1 = s0; // a start level on the wrong side of the target is not a legato from this source
             // truncated quadratic: a stray frame (octave slip, the other note's release) can't dominate
             double e = 0;
-            for (auto& o : obs)
+            for (size_t i = 0; i < obs.size(); ++i)
             {
-                const double d = juce::jmin (60.0, std::abs (s1 * Qof (o, t1, t2) - o.y));
+                const double d = juce::jmin (60.0, std::abs (s1 * qs[i] - obs[i].y));
                 e += d * d;
             }
             return e;

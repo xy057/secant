@@ -20,11 +20,23 @@ public:
     int64_t totalJobs() const { return total; }
     int64_t doneJobs() const { return done.load(); }
     int64_t hitsRendered() const { return hitCount.load(); }
-    int64_t doneJobsFor (int planIdx) const;
-    int64_t totalJobsFor (int planIdx) const;
-    juce::String rrSummaryFor (int planIdx) const;  // e.g. "5" or "3-5" (detected RR cycle length)
-    double medianPrimaryFor (int planIdx) const;    // NaN if none yet
-    double medianLegatoFor (int planIdx) const;     // legato primary over all valid transitions, NaN if none yet
+    // bumps whenever results arrive: the GUI repaints its table only when this changed
+    uint64_t revision() const { return rev.load(); }
+
+    // what the GUI's table shows per articulation; cached, recomputed only after the plan got new results
+    struct PlanSummary
+    {
+        int64_t done = 0, total = 0;
+        juce::String rr;                                              // e.g. "5" or "3-5" (detected RR cycle length)
+        double median = std::numeric_limits<double>::quiet_NaN();     // primary onset method, NaN if none yet
+        double legatoMedian = std::numeric_limits<double>::quiet_NaN(); // legato primary over all valid transitions
+    };
+    PlanSummary summaryFor (int planIdx) const;   // an empty summary for an index outside the run
+    int64_t doneJobsFor (int planIdx) const { return summaryFor (planIdx).done; }
+    int64_t totalJobsFor (int planIdx) const { return summaryFor (planIdx).total; }
+    juce::String rrSummaryFor (int planIdx) const { return summaryFor (planIdx).rr; }
+    double medianPrimaryFor (int planIdx) const { return summaryFor (planIdx).median; }
+    double medianLegatoFor (int planIdx) const { return summaryFor (planIdx).legatoMedian; }
     int64_t legatoTransitionsFor (int planIdx) const;
 
     struct PluginInfo
@@ -47,6 +59,10 @@ public:
 
 private:
     int64_t totalJobsForLocked (size_t planIdx) const;
+    juce::String rrSummaryLocked (size_t planIdx) const;
+    double medianPrimaryLocked (size_t planIdx) const;
+    double medianLegatoLocked (size_t planIdx) const;
+    void resultsChanged (size_t planIdx); // marks the plan's summary stale (lock held)
     juce::var legatoJson (size_t planIdx, juce::StringArray& warningsOut) const;
     juce::var sineJson() const;
 
@@ -66,6 +82,9 @@ private:
     juce::Time startedAt;
     int64_t total = 0;
     std::atomic<int64_t> done { 0 }, hitCount { 0 };
+    std::atomic<uint64_t> rev { 0 };
+    mutable std::vector<PlanSummary> summaries;
+    mutable std::vector<char> summaryStale;
 };
 
 } // namespace tp
