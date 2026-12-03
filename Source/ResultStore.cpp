@@ -596,6 +596,9 @@ juce::var ResultStore::toJson() const
         r->setProperty ("blockSize", settings.blockSize);
         r->setProperty ("workers", settings.numWorkers);
         r->setProperty ("noteStep", settings.noteStep);
+        r->setProperty ("liteNotesPerOctave", settings.liteNotesPerOctave);
+        if (settings.liteNotesPerOctave > 0)
+            r->setProperty ("liteSeed", settings.liteSeed);
         r->setProperty ("confirmCycle", settings.confirmCycle);
         r->setProperty ("confirmHits", settings.confirmHits);
         r->setProperty ("maxHitsPerSeries", settings.maxHitsPerSeries);

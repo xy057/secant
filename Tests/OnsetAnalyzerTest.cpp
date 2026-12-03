@@ -7,9 +7,11 @@
 //     round robins / notes look like) must give the same onset
 //  3. sub-sample shift tracking
 //  4. latency subtraction, silence
+// plus the legato analyzer, presets, SINE states and the Lite note selection
 
 #include "../Source/LegatoAnalyzer.h"
 #include "../Source/OnsetAnalyzer.h"
+#include "../Source/Planning.h"
 #include "../Source/PresetModel.h"
 #include "../Source/SineState.h"
 #include <cstdio>
@@ -453,6 +455,52 @@ int main()
                 worstVib = juce::jmax (worstVib, r.valid ? std::abs (r.arriveMs - 75.0) : 999.0);
             }
         expect (worstVib < 1.0, "slur onto a vibrato note (+-25 cents)", worstVib, 0, 1.0);
+    }
+
+    // ---- Lite: random notes per octave
+    {
+        auto range = [] (int lo, int hi) { juce::Array<int> a; for (int n = lo; n <= hi; ++n) a.add (n); return a; };
+        auto names = [] (const juce::Array<int>& a) { juce::StringArray s; for (auto n : a) s.add (noteName (n)); return s.joinIntoString (" "); };
+        const auto full = range (36, 96); // C1-C6: five whole octaves + C6
+        bool everyOctave = true, eachHalf = true, sameDraw = true, differs = false, shared = true, partial = true;
+        for (juce::int64 seed = 1; seed <= 200; ++seed)
+        {
+            const auto ranks = liteNoteRanks (seed);
+            const auto notes = liteNotes (full, 2, ranks);
+            for (int oct = 3; oct <= 7; ++oct)
+            {
+                int lowHalf = 0, highHalf = 0;
+                for (auto n : notes)
+                    if (n / 12 == oct)
+                        ++(n % 12 < 6 ? lowHalf : highHalf);
+                everyOctave = everyOctave && lowHalf + highHalf == 2;
+                eachHalf = eachHalf && lowHalf == 1 && highHalf == 1;
+            }
+            everyOctave = everyOctave && notes.contains (96) && notes.size() == 11;
+            sameDraw = sameDraw && liteNotes (full, 2, liteNoteRanks (seed)) == notes;
+            differs = differs || liteNotes (full, 2, liteNoteRanks (seed + 1000)) != notes;
+            // a range inside another one gets the same notes where they share whole octaves
+            for (auto n : liteNotes (range (48, 71), 2, ranks))
+                shared = shared && notes.contains (n);
+            // only the upper half of an octave (F#2-B2): still two notes, both from it
+            const auto upper = liteNotes (range (54, 59), 2, ranks);
+            partial = partial && upper.size() == 2 && upper[0] >= 54 && upper[1] <= 59 && upper[0] != upper[1];
+        }
+        std::printf ("  (seed 1: %s)\n", names (liteNotes (full, 2, liteNoteRanks (1))).toRawUTF8());
+        expect (everyOctave, "Lite: 2 notes in every octave, 1 in a 1-note octave", everyOctave, 1, 0);
+        expect (eachHalf, "Lite: one note in each half of the octave", eachHalf, 1, 0);
+        expect (sameDraw, "Lite: the same seed gives the same notes", sameDraw, 1, 0);
+        expect (differs, "Lite: another seed gives other notes", differs, 1, 0);
+        expect (shared, "Lite: articulations share notes in shared octaves", shared, 1, 0);
+        expect (partial, "Lite: partial octave still gives 2 notes", partial, 1, 0);
+        expect (liteNotes (range (60, 60), 2, liteNoteRanks (7)) == range (60, 60), "Lite: a one-note range keeps its note", 0, 0, 0);
+
+        RunSettings s;
+        s.noteStep = 5;
+        const auto stepped = selectNotes (range (36, 47), s, liteNoteRanks (0));
+        expect (stepped == juce::Array<int> { 36, 41, 46, 47 }, "every 5th note + the top one (unchanged)", stepped.size(), 4, 0);
+        s.liteNotesPerOctave = 2;
+        expect (selectNotes (full, s, liteNoteRanks (3)) == liteNotes (full, 2, liteNoteRanks (3)), "Lite replaces the note step", 0, 0, 0);
     }
 
     // ---- preset editing: range text and save -> load round trip

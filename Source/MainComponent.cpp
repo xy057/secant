@@ -8,6 +8,8 @@ namespace
 {
 const juce::StringArray kCategories { "short", "long", "dynamic", "phrase" };
 const Category kCategoryOrder[] { Category::shortNote, Category::longNote, Category::dynamic, Category::phrase };
+// Notes box: ids below are the note step; kLiteIdBase + n = Lite with n random notes per octave
+constexpr int kLiteIdBase = 1000;
 
 juce::File defaultPresetDir()
 {
@@ -469,7 +471,12 @@ MainComponent::MainComponent()
     stepBox.addItem ("Every 3rd note", 3);
     stepBox.addItem ("Every 6th note", 6);
     stepBox.addItem ("Every 12th note", 12);
+    stepBox.addSeparator();
+    stepBox.addItem ("Lite: 2 per octave", kLiteIdBase + 2);
     stepBox.setSelectedId (1);
+    stepBox.setTooltip ("Which notes of each range are measured.\n"
+                        "Lite: 2 random notes from each octave (C to B), one in each half, the same for every "
+                        "articulation. A new draw every run; the log and results show which.");
     addAndMakeVisible (stepBox);
 
     speedBox.addItem ("Offline (max)", 1);
@@ -1620,7 +1627,9 @@ RunSettings MainComponent::collectSettings() const
     if (s.sampleRate <= 0)
         s.sampleRate = 48000.0;
     s.numWorkers = (int) workersSlider.getValue();
-    s.noteStep = juce::jmax (1, stepBox.getSelectedId());
+    const int notesId = stepBox.getSelectedId();
+    s.liteNotesPerOctave = notesId > kLiteIdBase ? notesId - kLiteIdBase : 0;
+    s.noteStep = s.liteNotesPerOctave > 0 ? 1 : juce::jmax (1, notesId);
     const int rrId = rrResetBox.getSelectedId();
     s.rrNeverResets = rrId == 2;
     s.rrResetOverrideMs = rrId >= 1000 ? (double) rrId : 0.0;
@@ -1757,9 +1766,12 @@ void MainComponent::startRun()
     PlanNotes planNotes;
 
     // ---- plans + jobs
+    if (settings.liteNotesPerOctave > 0)
+        settings.liteSeed = juce::Random::getSystemRandom().nextInt (1000000000);
+    const auto liteRanks = liteNoteRanks (settings.liteSeed);
     auto c = std::make_unique<RunContext>();
     c->settings = settings;
-    juce::Array<int> playedNotes;
+    juce::Array<int> playedNotes, rangeNotes;
     for (size_t i = 0; i < rows.size(); ++i)
     {
         rows[i].planIdx = -1;
@@ -1787,11 +1799,10 @@ void MainComponent::startRun()
             if (! inRange.isEmpty())
                 all = inRange;
         }
-        for (int k = 0; k < all.size(); k += settings.noteStep)
-            p.notes.add (all[k]);
-        if (! all.isEmpty() && p.notes.getLast() != all.getLast())
-            p.notes.add (all.getLast()); // always include the top note
+        p.notes = selectNotes (all, settings, liteRanks);
         p.playable = all;
+        for (auto n : all)
+            rangeNotes.addIfNotAlreadyThere (n);
         p.measureLegato = settings.measureLegato && (a.legato || (p.hasSine && p.sine.legato));
         if (p.measureLegato)
             p.legatoCells = buildLegatoCells (p, settings);
@@ -1838,6 +1849,14 @@ void MainComponent::startRun()
         return juce::jmax (1.0, u);
     };
     playedNotes.sort();
+    if (settings.liteNotesPerOctave > 0)
+    {
+        juce::StringArray names;
+        for (auto n : playedNotes)
+            names.add (noteName (n));
+        log ("Lite: " + juce::String (settings.liteNotesPerOctave) + " random notes per octave (seed " + juce::String (settings.liteSeed)
+             + "), " + juce::String (playedNotes.size()) + " of " + juce::String (rangeNotes.size()) + " notes: " + names.joinIntoString (" "));
+    }
     for (auto n : playedNotes)
     {
         Job j;

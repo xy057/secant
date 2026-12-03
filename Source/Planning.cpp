@@ -1,7 +1,74 @@
 #include "Planning.h"
+#include <numeric>
 
 namespace tp
 {
+std::array<int, 128> liteNoteRanks (juce::int64 seed)
+{
+    // juce::Random rather than <random>: the same seed gives the same notes on every platform
+    std::array<int, 128> ranks;
+    std::iota (ranks.begin(), ranks.end(), 0);
+    juce::Random rng (seed);
+    for (int i = 127; i > 0; --i)
+        std::swap (ranks[(size_t) i], ranks[(size_t) rng.nextInt (i + 1)]);
+    return ranks;
+}
+
+juce::Array<int> liteNotes (const juce::Array<int>& all, int perOctave, const std::array<int, 128>& ranks)
+{
+    if (perOctave <= 0)
+        return all;
+    perOctave = juce::jmin (perOctave, 12);
+    auto rank = [&] (int n) { return ranks[(size_t) juce::jlimit (0, 127, n)]; };
+    auto byRank = [&] (int a, int b) { return rank (a) < rank (b); };
+
+    juce::Array<int> out;
+    for (int i = 0; i < all.size();)
+    {
+        // `all` is ascending: one octave (C..B) at a time
+        std::vector<int> octave;
+        const int oct = all[i] / 12;
+        for (; i < all.size() && all[i] / 12 == oct; ++i)
+            octave.push_back (all[i]);
+
+        std::vector<int> picked;
+        for (int part = 0; part < perOctave; ++part)
+        {
+            const int lo = part * 12 / perOctave, hi = (part + 1) * 12 / perOctave;
+            int best = -1;
+            for (auto n : octave)
+                if (n % 12 >= lo && n % 12 < hi && (best < 0 || byRank (n, best)))
+                    best = n;
+            if (best >= 0)
+                picked.push_back (best);
+        }
+        // a range that covers only part of the octave: the rest of the picks from its other notes
+        std::vector<int> rest;
+        for (auto n : octave)
+            if (std::find (picked.begin(), picked.end(), n) == picked.end())
+                rest.push_back (n);
+        std::sort (rest.begin(), rest.end(), byRank);
+        for (size_t k = 0; picked.size() < (size_t) perOctave && k < rest.size(); ++k)
+            picked.push_back (rest[k]);
+        for (auto n : picked)
+            out.add (n);
+    }
+    out.sort();
+    return out;
+}
+
+juce::Array<int> selectNotes (const juce::Array<int>& all, const RunSettings& s, const std::array<int, 128>& liteRanks)
+{
+    if (s.liteNotesPerOctave > 0)
+        return liteNotes (all, s.liteNotesPerOctave, liteRanks);
+    juce::Array<int> notes;
+    for (int k = 0; k < all.size(); k += juce::jmax (1, s.noteStep))
+        notes.add (all[k]);
+    if (! all.isEmpty() && notes.getLast() != all.getLast())
+        notes.add (all.getLast()); // always include the top note
+    return notes;
+}
+
 void attachSine (ArticulationPlan& p, const SineInstrument* inst, DynamicsSource userDynSource, PlanNotes& notes)
 {
     if (inst == nullptr)

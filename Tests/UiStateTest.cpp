@@ -79,6 +79,20 @@ void MainComponentTest::runAll (const juce::File& preset)
         t.refreshAndPaint();
         expect (before && t.consistent(), juce::String (name) + ": rows match the instrument");
     }
+    {
+        // Notes box: Lite replaces the note step
+        MainComponent mc;
+        auto select = [&] (const juce::String& prefix) {
+            for (int i = 0; i < mc.stepBox.getNumItems(); ++i)
+                if (mc.stepBox.getItemText (i).startsWith (prefix))
+                    mc.stepBox.setSelectedItemIndex (i, juce::dontSendNotification);
+            return mc.collectSettings();
+        };
+        const auto lite = select ("Lite");
+        expect (lite.liteNotesPerOctave == 2 && lite.noteStep == 1, "Notes box: Lite = 2 notes per octave");
+        const auto third = select ("Every 3rd");
+        expect (third.liteNotesPerOctave == 0 && third.noteStep == 3, "Notes box: every 3rd note, no Lite");
+    }
 }
 
 int main()

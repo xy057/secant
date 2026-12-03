@@ -47,10 +47,10 @@ target_link_libraries(Secant PRIVATE
     juce::juce_recommended_warning_flags)
 
 # Unit test for the onset analyzer (no plugin needed): synthesises attacks with
-# known onset times and checks the sub-sample estimates. Also the legato analyzer, presets and SINE states.
+# known onset times and checks the sub-sample estimates. Also the legato analyzer, presets, SINE states and Lite notes.
 juce_add_console_app(OnsetAnalyzerTest PRODUCT_NAME "OnsetAnalyzerTest")
 target_sources(OnsetAnalyzerTest PRIVATE Tests/OnsetAnalyzerTest.cpp Source/OnsetAnalyzer.cpp Source/LegatoAnalyzer.cpp Source/PresetModel.cpp
-    Source/SineState.cpp)
+    Source/SineState.cpp Source/Planning.cpp)
 target_compile_definitions(OnsetAnalyzerTest PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
 target_link_libraries(OnsetAnalyzerTest PRIVATE juce::juce_core juce::juce_audio_basics juce::juce_dsp
     PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)

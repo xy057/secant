@@ -25,6 +25,10 @@ struct RunSettings
     int blockSize = 256;
     int numWorkers = 4;
     int noteStep = 1;            // 1 = every note in range
+    // Lite (> 0, replaces noteStep): this many random notes from each octave (C..B) of every range.
+    // liteSeed draws them (logged and saved with the results, so a run can be repeated).
+    int liteNotesPerOctave = 0;
+    juce::int64 liteSeed = 0;
     // Round-robin discovery: keep playing the same note/layer until a hit repeats an
     // earlier one (= the RR cycle closed), then optionally one more hit to confirm.
     bool confirmCycle = true;
@@ -151,7 +155,7 @@ struct ArticulationPlan
     int keyswitch = -1;            // MIDI note, -1 = none
     DynamicsSource dynSource = DynamicsSource::velocity;
     Category category = Category::shortNote;
-    juce::Array<int> notes;        // after noteStep thinning
+    juce::Array<int> notes;        // after noteStep thinning / Lite selection
 
     bool hasSine = false;          // the player's own configuration for this articulation (SINE state)
     SineArticulation sine;

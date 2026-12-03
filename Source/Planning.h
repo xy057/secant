@@ -1,6 +1,7 @@
 #pragma once
 
 #include "RunTypes.h"
+#include <array>
 
 // Turning the user's choices + the player's own configuration into what the workers play.
 namespace tp
@@ -16,6 +17,21 @@ struct PlanNotes
 // dynamic layers, whether layers follow velocity or the mod wheel, the round-robin count and the
 // legato zones. `userDynSource` = the GUI choice (autoDetect = let the player decide).
 void attachSine (ArticulationPlan&, const SineInstrument*, DynamicsSource userDynSource, PlanNotes&);
+
+// The notes measured out of an articulation's playable notes `all` (ascending): every noteStep-th
+// note plus the top one, or in Lite (liteNotesPerOctave > 0) that many notes from each octave.
+// `liteRanks` (from liteNoteRanks) decides which: one draw per run, shared by every articulation,
+// so articulations with the same range get the same notes and a run plays as few distinct notes
+// (= jobs) as possible.
+juce::Array<int> selectNotes (const juce::Array<int>& all, const RunSettings&, const std::array<int, 128>& liteRanks);
+
+// A random priority for every MIDI note (a permutation of 0..127) drawn from `seed`.
+std::array<int, 128> liteNoteRanks (juce::int64 seed);
+
+// Lite: `perOctave` notes of `all` from each octave (C..B), ascending. The octave is split into
+// `perOctave` equal parts and each part gives its lowest-ranked note, so the picks spread over the
+// octave; parts outside the range are made up from the octave's other notes (by rank).
+juce::Array<int> liteNotes (const juce::Array<int>& all, int perOctave, const std::array<int, 128>& ranks);
 
 // The legato grid of one articulation: one velocity per velocity zone x the configured note
 // spacings, plus a spacing inside every speed zone that none of them reaches.
