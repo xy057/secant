@@ -12,7 +12,9 @@ struct RunContext
     std::vector<ArticulationPlan> plans;
     std::vector<Job> jobs;
     std::atomic<size_t> nextJob { 0 };
-    std::atomic<int> loadedWorkers { 0 }; // workers that finished waiting for the plugin to sound
+    // workers whose instance sounds (or gave up): the host creates the next instance then, while this one
+    // still settles, so the settle times overlap instead of adding up
+    std::atomic<int> loadedWorkers { 0 };
     std::atomic<int64_t> doneMilliUnits { 0 }; // finished jobs' units x 1000 (progress / ETA)
     std::atomic<int64_t> legatoTransitionsDone { 0 }; // live count (a legato job reports its results only when it ends)
     // determinism check: the first worker to load runs it (it may switch `settings` to Never), the others
@@ -90,6 +92,8 @@ private:
     int64_t lastNoteOn = std::numeric_limits<int32_t>::min();
     int currentKeyswitch = -1;
     bool waitForLoad();
+    void announceLoaded(); // counts this instance in RunContext::loadedWorkers, once
+    bool loadAnnounced = false;
     bool awaitDeterminismVerdict();
     void checkDeterminism();
     void runJob (const Job&);

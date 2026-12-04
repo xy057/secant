@@ -706,9 +706,12 @@ MainComponent::MainComponent()
     viewButtons[0].setTooltip ("Set up the articulations and follow the run");
     viewButtons[1].setTooltip ("Instrument, articulation and offset of everything measured since launch. "
                                "Legato articulations give their transition delay (L).");
-    copyButton.setTooltip ("Copy the summary as a table");
+    copyButton.setTooltip ("Copy the summary as a Markdown table");
     copyButton.onClick = [this] { copySummary(); };
     addChildComponent (copyButton);
+    clearButton.setTooltip ("Remove one instrument's offsets, or all of them. A run in progress keeps its own.");
+    clearButton.onClick = [this] { showClearMenu(); };
+    addChildComponent (clearButton);
     showSummary (false);
 
     // --- run controls
@@ -1008,7 +1011,9 @@ void MainComponent::resized()
     toolbar.removeFromRight (16);
     if (summaryShown)
     {
-        copyButton.setBounds (toolbar.removeFromLeft (76));
+        copyButton.setBounds (toolbar.removeFromLeft (120));
+        toolbar.removeFromLeft (6);
+        clearButton.setBounds (toolbar.removeFromLeft (70));
         toolbar.removeFromLeft (16);
     }
     else
@@ -2050,6 +2055,7 @@ void MainComponent::startRun()
     mergeSummary (earlierSummary, currentSummary());
     runCollection = collection.name;
     runInstrument = inst.displayName();
+    currentRunInSummary = true;
     store.reset (c->plans, settings, inst, collection);
     store.setSineInfo (sineState, planNotes.log);
     for (auto& l : planNotes.log)
@@ -2123,9 +2129,10 @@ void MainComponent::releasePoolThen (std::function<void()> next)
     juce::Timer::callAfterDelay (750, [safe, next] { if (safe != nullptr) safe->releasePoolThen (next); });
 }
 
-// Workers are brought up strictly one at a time: instance i must report that it is sounding
-// before instance i+1 is created, so the plugin never preloads several copies concurrently.
-// Rendering starts as soon as the first worker is ready.
+// New instances are created one at a time: instance i must report that it is sounding (its samples
+// are in) before instance i+1 is created, so the plugin never preloads several copies concurrently.
+// Each one's settle time then runs while the next loads, so they start rendering at about the same
+// time. Instances reused from the previous run are already loaded and all start at once.
 void MainComponent::createNextWorker (int index, RunSettings settings)
 {
     juce::Component::SafePointer<MainComponent> safe (this);
@@ -2153,7 +2160,7 @@ void MainComponent::createNextWorker (int index, RunSettings settings)
             updateEnablement();
             table.updateContent();
         }
-        // timerCallback creates the next worker once this one has loaded (or given up). Its position, not
+        // timerCallback creates the next worker once this one sounds (or gave up). Its position, not
         // its id: an instance that failed to load leaves a gap in the ids
         awaitingWorker = (int) workers.size() - 1;
         nextWorkerIndex = index + 1;
@@ -2168,6 +2175,9 @@ void MainComponent::createNextWorker (int index, RunSettings settings)
         // the pool is keyed on state / rate / block size only: the speed setting may have changed
         instance->setNonRealtime (settings.nonRealtime);
         startWorker (std::move (instance), true);
+        // already loaded, nothing to preload: the next one (reused or new) starts right away
+        awaitingWorker = -1;
+        createNextWorker (index + 1, settings);
         return;
     }
 
@@ -2276,7 +2286,7 @@ void MainComponent::exportResults()
 std::vector<MainComponent::SummaryRow> MainComponent::currentSummary() const
 {
     std::vector<SummaryRow> out;
-    if (ctx == nullptr)
+    if (ctx == nullptr || ! currentRunInSummary)
         return out;
     for (int pi = 0; pi < (int) ctx->plans.size(); ++pi)
     {
@@ -2323,21 +2333,16 @@ juce::String MainComponent::offsetText (double offsetMs)
     return juce::String (v == 0.0 ? 0.0 : v, 1); // never "-0.0"
 }
 
-juce::String MainComponent::summaryTable (bool markdown) const
+juce::String MainComponent::summaryMarkdown() const
 {
-    auto line = [markdown] (juce::StringArray cells) {
+    auto line = [] (juce::StringArray cells) {
         for (auto& c : cells)
-            c = c.replaceCharacters ("\t\r\n", "   ");
-        if (! markdown)
-            return cells.joinIntoString ("\t");
-        for (auto& c : cells)
-            c = c.replace ("|", "\\|");
+            c = c.replaceCharacters ("\t\r\n", "   ").replace ("|", "\\|");
         return "| " + cells.joinIntoString (" | ") + " |";
     };
     juce::StringArray lines;
     lines.add (line ({ "Instrument", "Articulation", "Offset (ms)" }));
-    if (markdown)
-        lines.add ("| --- | --- | ---: |");
+    lines.add ("| --- | --- | ---: |");
     for (auto& r : summaryRows())
         lines.add (line ({ r.instrument, r.articulation, offsetText (r.offsetMs) }));
     return lines.joinIntoString ("\n") + "\n";
@@ -2351,19 +2356,40 @@ void MainComponent::copySummary()
         log ("Nothing to copy yet. Run a measurement first.");
         return;
     }
-    juce::Component::SafePointer<MainComponent> safe (this);
-    auto copy = [safe, n] (bool markdown) {
-        if (safe == nullptr)
-            return;
-        juce::SystemClipboard::copyTextToClipboard (safe->summaryTable (markdown));
-        safe->log ("Copied the summary (" + juce::String (n) + (n == 1 ? " articulation" : " articulations") + ") as "
-                   + (markdown ? "a Markdown table" : "a tab-separated table"));
-    };
+    juce::SystemClipboard::copyTextToClipboard (summaryMarkdown());
+    log ("Copied the summary (" + juce::String (n) + (n == 1 ? " articulation" : " articulations") + ") as a Markdown table");
+}
+
+void MainComponent::clearSummary (bool all, const juce::String& ofCollection, const juce::String& ofInstrument)
+{
+    auto matches = [&] (const SummaryRow& r) { return all || (r.collection == ofCollection && r.instrument == ofInstrument); };
+    earlierSummary.erase (std::remove_if (earlierSummary.begin(), earlierSummary.end(), matches), earlierSummary.end());
+    // the current run's rows go too, unless it is still running (its results keep coming in)
+    const bool busy = running || creatingWorkers;
+    if (! busy && (all || (runCollection == ofCollection && runInstrument == ofInstrument)))
+        currentRunInSummary = false;
+    log (all ? juce::String ("Summary cleared.") : "Summary: cleared " + ofInstrument + ".");
+    refreshSummary();
+}
+
+void MainComponent::showClearMenu()
+{
+    // one entry per instrument, in the summary's order
+    std::vector<std::pair<juce::String, juce::String>> instruments;
+    for (auto& r : summaryRows())
+        if (std::find (instruments.begin(), instruments.end(), std::make_pair (r.collection, r.instrument)) == instruments.end())
+            instruments.emplace_back (r.collection, r.instrument);
+    if (instruments.empty())
+    {
+        log ("The summary is empty.");
+        return;
+    }
     juce::PopupMenu m;
-    // tab-separated text pastes into separate cells in Numbers, Excel and Google Sheets
-    m.addItem ("Copy for Spreadsheets", [copy] { copy (false); });
-    m.addItem ("Copy as Markdown", [copy] { copy (true); });
-    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (copyButton));
+    for (auto& [coll, instName] : instruments)
+        m.addItem ("Clear " + instName, [this, c = coll, i = instName] { clearSummary (false, c, i); });
+    m.addSeparator();
+    m.addItem ("Clear All", [this] { clearSummary (true); });
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (clearButton));
 }
 
 void MainComponent::showSummary (bool on)
@@ -2376,6 +2402,7 @@ void MainComponent::showSummary (bool on)
     for (auto* b : { &allButton, &noneButton, &addArtButton, &removeArtButton })
         b->setVisible (! on);
     copyButton.setVisible (on);
+    clearButton.setVisible (on);
     refreshSummary();
     if (! getLocalBounds().isEmpty()) // not yet sized while constructing
         resized();

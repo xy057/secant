@@ -198,6 +198,7 @@ bool RenderWorker::waitForLoad()
         playHit (note, plan.velocityToSend (layer), plan.cc1For (layer), plan.category, c);
         if (analyseOnset (c.buffer, op).valid)
         {
+            announceLoaded(); // its samples are in: the next instance may start loading while this one settles
             ctx.store->log ("worker " + juce::String (id) + ": instrument is sounding, settling "
                             + juce::String (ctx.settings.settleSec, 1) + " s");
             wait ((int) (ctx.settings.settleSec * 1000.0));
@@ -1209,11 +1210,20 @@ bool RenderWorker::awaitDeterminismVerdict()
     return true;
 }
 
+void RenderWorker::announceLoaded()
+{
+    if (! loadAnnounced)
+    {
+        loadAnnounced = true;
+        ++ctx.loadedWorkers;
+    }
+}
+
 void RenderWorker::run()
 {
     wallStart = juce::Time::getMillisecondCounterHiRes() / 1000.0;
     const bool loaded = waitForLoad();
-    ++ctx.loadedWorkers; // lets the host bring up the next instance
+    announceLoaded(); // never sounded (timeout, stop): don't hold up the next instance
     if (loaded && awaitDeterminismVerdict())
     {
         while (! threadShouldExit())

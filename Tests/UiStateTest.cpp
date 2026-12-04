@@ -126,20 +126,38 @@ void MainComponentTest::runAll (const juce::File& preset)
 
         MainComponent mc;
         mc.earlierSummary = rows;
-        const auto tsv = mc.summaryTable (false);
-        expect (tsv == "Instrument\tArticulation\tOffset (ms)\nViolins\tLegato\t-120.0\nViolins\tSpiccato\t-40.0\n"
-                       "Violins\tPizzicato\t\nViolas\tLegato\t0.0\n",
-                "Summary: tab-separated copy");
-        expect (mc.summaryTable (true).startsWith ("| Instrument | Articulation | Offset (ms) |\n| --- | --- | ---: |\n| Violins | Legato | -120.0 |"),
+        expect (mc.summaryMarkdown() == "| Instrument | Articulation | Offset (ms) |\n| --- | --- | ---: |\n"
+                                        "| Violins | Legato | -120.0 |\n| Violins | Spiccato | -40.0 |\n"
+                                        "| Violins | Pizzicato |  |\n| Violas | Legato | 0.0 |\n",
                 "Summary: Markdown copy");
         mc.setSize (1240, 880);
         mc.showSummary (true);
-        expect (mc.summaryList.isVisible() && ! mc.table.isVisible() && mc.copyButton.isVisible() && ! mc.allButton.isVisible()
-                    && mc.summaryList.getNumRows() == 4,
+        expect (mc.summaryList.isVisible() && ! mc.table.isVisible() && mc.copyButton.isVisible() && mc.clearButton.isVisible()
+                    && ! mc.allButton.isVisible() && mc.summaryList.getNumRows() == 4,
                 "Summary view: replaces the table, shows every row");
         juce::ignoreUnused (mc.createComponentSnapshot (mc.getLocalBounds()));
+
+        // clearing: one instrument, then everything; a finished run's own rows go too, a running one's stay
+        mc.runCollection = "Lib";
+        mc.runInstrument = "Violas";
+        mc.running = true;
+        mc.clearSummary (false, "Lib", "Violins");
+        expect (mc.summaryList.getNumRows() == 1 && mc.shownSummary[0].instrument == "Violas" && mc.currentRunInSummary,
+                "Summary: Clear Violins leaves Violas");
+        mc.clearSummary (false, "Lib", "Violas");
+        expect (mc.summaryList.getNumRows() == 0 && mc.currentRunInSummary, "Summary: clearing the running instrument keeps its run");
+        mc.running = false;
+        mc.earlierSummary = rows;
+        mc.clearSummary (false, "Lib", "Violas");
+        expect (mc.summaryList.getNumRows() == 3 && ! mc.currentRunInSummary, "Summary: clearing a finished run's instrument hides it");
+        mc.currentRunInSummary = true;
+        mc.runInstrument = "Cellos";
+        mc.clearSummary (true);
+        expect (mc.summaryList.getNumRows() == 0 && mc.earlierSummary.empty() && ! mc.currentRunInSummary, "Summary: Clear All");
+
         mc.showSummary (false);
-        expect (mc.table.isVisible() && ! mc.summaryList.isVisible() && mc.allButton.isVisible(), "Summary view: back to the table");
+        expect (mc.table.isVisible() && ! mc.summaryList.isVisible() && ! mc.clearButton.isVisible() && mc.allButton.isVisible(),
+                "Summary view: back to the table");
     }
 }
 

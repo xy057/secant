@@ -182,14 +182,18 @@ private:
     };
     std::vector<SummaryRow> earlierSummary;    // runs before the current one
     juce::String runCollection, runInstrument; // the current run's (the instrument box may change after it)
+    bool currentRunInSummary = true;           // false once cleared (until the next run)
     std::vector<SummaryRow> currentSummary() const;
     std::vector<SummaryRow> summaryRows() const; // earlier runs, updated by the current one
     // a row with an offset replaces the same articulation's; one without is added only if it is new
     static void mergeSummary (std::vector<SummaryRow>& into, const std::vector<SummaryRow>& rows);
     static juce::String offsetText (double offsetMs); // "-85.2", empty for none
-    // Instrument / Articulation / Offset (ms): tab-separated (spreadsheets) or a Markdown table
-    juce::String summaryTable (bool markdown) const;
+    // Instrument / Articulation / Offset (ms) as a Markdown table
+    juce::String summaryMarkdown() const;
     void copySummary();
+    // drops one instrument's rows (all = every row). A run in progress keeps showing its own results.
+    void clearSummary (bool all, const juce::String& ofCollection = {}, const juce::String& ofInstrument = {});
+    void showClearMenu();
     void showSummary (bool);
     void refreshSummary();
     bool summaryShown = false;
@@ -198,7 +202,7 @@ private:
     std::unique_ptr<SummaryModel> summaryModel;
     juce::TableListBox summaryList;
     juce::TextButton viewButtons[2] { juce::TextButton { "Articulations" }, juce::TextButton { "Summary" } };
-    juce::TextButton copyButton { juce::CharPointer_UTF8 ("Copy\xe2\x80\xa6") };
+    juce::TextButton copyButton { "Copy Markdown" }, clearButton { juce::CharPointer_UTF8 ("Clear\xe2\x80\xa6") };
 
     juce::TextButton startButton { "Start" }, stopButton { "Stop" }, exportButton { juce::CharPointer_UTF8 ("Export…") };
     juce::ProgressBar progressBar { progress };
