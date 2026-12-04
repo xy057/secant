@@ -90,8 +90,56 @@ void MainComponentTest::runAll (const juce::File& preset)
         };
         const auto lite = select ("Lite");
         expect (lite.liteNotesPerOctave == 2 && lite.noteStep == 1, "Notes box: Lite = 2 notes per octave");
+        expect (lite.liteLayers == 1 && lite.liteLegatoIntervals == 3, "Notes box: Lite = 1 layer, 3 legato intervals");
+        expect (lite.legatoGapsMs == std::vector<double> { 250.0, 1000.0 }, "Notes box: Lite = every other legato spacing");
         const auto third = select ("Every 3rd");
         expect (third.liteNotesPerOctave == 0 && third.noteStep == 3, "Notes box: every 3rd note, no Lite");
+        expect (third.liteLayers == 0 && third.liteLegatoIntervals == 0 && third.legatoGapsMs.size() == 4,
+                "Notes box: no Lite = every layer, interval and spacing");
+    }
+    {
+        // Summary: latest offset per instrument + articulation, legato = its transition median
+        using Row = MainComponent::SummaryRow;
+        auto row = [] (const char* inst, int index, const char* art, double ms, bool legato = false) {
+            Row r;
+            r.collection = "Lib";
+            r.instrument = inst;
+            r.index = index;
+            r.articulation = art;
+            r.offsetMs = ms;
+            r.legato = legato;
+            return r;
+        };
+        const double none = std::numeric_limits<double>::quiet_NaN();
+        std::vector<Row> rows;
+        MainComponent::mergeSummary (rows, { row ("Violins", 1, "Legato", -120.04, true), row ("Violins", 2, "Spiccato", -42.25),
+                                             row ("Violins", 3, "Pizzicato", none) });
+        // a later run: Spiccato again, Legato measured nothing this time, a new instrument
+        MainComponent::mergeSummary (rows, { row ("Violins", 2, "Spiccato", -40.0), row ("Violins", 1, "Legato", none, true),
+                                             row ("Violas", 1, "Legato", -0.04, true) });
+        expect (rows.size() == 4, "Summary: one row per instrument + articulation");
+        expect (juce::approximatelyEqual (rows[0].offsetMs, -120.04) && juce::approximatelyEqual (rows[1].offsetMs, -40.0),
+                "Summary: a later result replaces, a missing one doesn't");
+        expect (rows[3].instrument == "Violas", "Summary: a new instrument is added at the end");
+        expect (MainComponent::offsetText (-120.04) == "-120.0" && MainComponent::offsetText (-0.04) == "0.0"
+                    && MainComponent::offsetText (none).isEmpty(), "Summary: offsets to 0.1 ms, never -0.0");
+
+        MainComponent mc;
+        mc.earlierSummary = rows;
+        const auto tsv = mc.summaryTable (false);
+        expect (tsv == "Instrument\tArticulation\tOffset (ms)\nViolins\tLegato\t-120.0\nViolins\tSpiccato\t-40.0\n"
+                       "Violins\tPizzicato\t\nViolas\tLegato\t0.0\n",
+                "Summary: tab-separated copy");
+        expect (mc.summaryTable (true).startsWith ("| Instrument | Articulation | Offset (ms) |\n| --- | --- | ---: |\n| Violins | Legato | -120.0 |"),
+                "Summary: Markdown copy");
+        mc.setSize (1240, 880);
+        mc.showSummary (true);
+        expect (mc.summaryList.isVisible() && ! mc.table.isVisible() && mc.copyButton.isVisible() && ! mc.allButton.isVisible()
+                    && mc.summaryList.getNumRows() == 4,
+                "Summary view: replaces the table, shows every row");
+        juce::ignoreUnused (mc.createComponentSnapshot (mc.getLocalBounds()));
+        mc.showSummary (false);
+        expect (mc.table.isVisible() && ! mc.summaryList.isVisible() && mc.allButton.isVisible(), "Summary view: back to the table");
     }
 }
 

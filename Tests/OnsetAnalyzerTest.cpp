@@ -15,6 +15,7 @@
 #include "../Source/PresetModel.h"
 #include "../Source/SineState.h"
 #include <cstdio>
+#include <set>
 
 using namespace tp;
 
@@ -501,6 +502,66 @@ int main()
         expect (stepped == juce::Array<int> { 36, 41, 46, 47 }, "every 5th note + the top one (unchanged)", stepped.size(), 4, 0);
         s.liteNotesPerOctave = 2;
         expect (selectNotes (full, s, liteNoteRanks (3)) == liteNotes (full, 2, liteNoteRanks (3)), "Lite replaces the note step", 0, 0, 0);
+    }
+
+    // ---- Lite: one dynamic layer, fewer legato intervals and spacings
+    {
+        auto range = [] (int lo, int hi) { juce::Array<int> a; for (int n = lo; n <= hi; ++n) a.add (n); return a; };
+        expect (liteLayers (3, 1) == juce::Array<int> { 1 }, "Lite layer of pp mf ff: mf", 0, 0, 0);
+        expect (liteLayers (2, 1) == juce::Array<int> { 1 }, "Lite layer of p f: f", 0, 0, 0);
+        expect (liteLayers (4, 1) == juce::Array<int> { 2 }, "Lite layer of pp p f ff: f", 0, 0, 0);
+        expect (liteLayers (1, 1) == juce::Array<int> { 0 }, "Lite layer of a single layer", 0, 0, 0);
+        expect (liteLayers (3, 0) == juce::Array<int> { 0, 1, 2 }, "no Lite: every layer", 0, 0, 0);
+
+        expect (liteLegatoGaps ({ 100.0, 250.0, 500.0, 1000.0 }) == std::vector<double> { 250.0, 1000.0 }, "Lite spacings 100-1000: 250 1000", 0, 0, 0);
+        expect (liteLegatoGaps ({ 1000.0 }) == std::vector<double> { 1000.0 }, "Lite spacing 1000: kept", 0, 0, 0);
+        expect (liteLegatoGaps ({ 60.0, 100.0, 150.0, 200.0, 300.0, 450.0, 650.0, 900.0, 1500.0 }).size() == 5, "Lite sweep: 5 of 9", 0, 0, 0);
+
+        RunSettings s;
+        applyLite (s, 2);
+        expect (s.liteNotesPerOctave == 2 && s.liteLayers == 1 && s.liteLegatoIntervals == 3 && s.legatoGapsMs.size() == 2,
+                "applyLite: 2 per octave, 1 layer, 3 intervals, 2 spacings", 0, 0, 0);
+
+        ArticulationPlan p;
+        p.art.dynamics = { "pp", "mf", "ff" };
+        p.playable = range (36, 96);
+        p.layers = liteLayers (3, 1);
+        expect (p.measuredLayers() == juce::Array<int> { 1 } && p.measuresLayer (1) && ! p.measuresLayer (0), "plan plays only mf", 0, 0, 0);
+        expect (p.velocityToSend (1) == 64, "mf keeps its 3-layer velocity", p.velocityToSend (1), 64, 0);
+        p.layers.clear();
+        expect (p.measuredLayers().size() == 3, "no layers set: every layer", p.measuredLayers().size(), 3, 0);
+
+        RunSettings full;
+        expect (legatoIntervalsFor (60, p, full).size() == 12, "full: all 12 intervals", legatoIntervalsFor (60, p, full).size(), 12, 0);
+        expect (legatoIntervalsFor (90, p, full).size() == 6, "full: only intervals inside the range (F#5 -> C6)",
+                legatoIntervalsFor (90, p, full).size(), 6, 0);
+        bool threeParts = true, same = true, inRange = true, varies = false;
+        std::set<int> seen;
+        for (juce::int64 seed = 1; seed <= 200; ++seed)
+        {
+            s.liteSeed = seed;
+            const auto iv = legatoIntervalsFor (60, p, s);
+            threeParts = threeParts && iv.size() == 3 && iv[0] >= 1 && iv[0] <= 4 && iv[1] >= 5 && iv[1] <= 8 && iv[2] >= 9 && iv[2] <= 12;
+            same = same && legatoIntervalsFor (60, p, s) == iv;
+            varies = varies || legatoIntervalsFor (62, p, s) != iv;
+            for (auto i : iv)
+                seen.insert (i);
+            // near the top of the range: the draw stays inside it
+            for (auto i : legatoIntervalsFor (90, p, s))
+                inRange = inRange && p.playable.contains (90 + i);
+            inRange = inRange && legatoIntervalsFor (90, p, s).size() == 2 && legatoIntervalsFor (96, p, s).isEmpty();
+        }
+        expect (threeParts, "Lite legato: one small, one medium, one large interval", threeParts, 1, 0);
+        expect (same, "Lite legato: the same seed and note give the same intervals", same, 1, 0);
+        expect (varies, "Lite legato: other notes get other intervals", varies, 1, 0);
+        expect (seen.size() == 12, "Lite legato: every interval drawn somewhere", (double) seen.size(), 12, 0);
+        expect (inRange, "Lite legato: near the top only intervals inside the range", inRange, 1, 0);
+        s.legatoIntervals = { 1, 2 };
+        expect (legatoIntervalsFor (60, p, s) == juce::Array<int> { 1, 2 }, "Lite legato: seconds only keeps both", 0, 0, 0);
+        s.legatoIntervals = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 };
+        s.legatoUnison = true;
+        const auto withUnison = legatoIntervalsFor (60, p, s);
+        expect (withUnison.size() == 4 && withUnison[0] == 0, "Lite legato: unison stays on top of the three", withUnison.size(), 4, 0);
     }
 
     // ---- preset editing: range text and save -> load round trip

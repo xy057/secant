@@ -167,6 +167,39 @@ private:
     juce::TableListBox table { "articulations", this };
     juce::TextButton allButton { "All" }, noneButton { "None" }, addArtButton { "+" }, removeArtButton { juce::CharPointer_UTF8 ("\xe2\x88\x92") };
 
+    // ---- summary: one offset per measured articulation, for every instrument run since launch.
+    // Legato articulations give their transition median ("L" in the table), the rest their onset median.
+    struct SummaryRow
+    {
+        juce::String collection, instrument, articulation;
+        int index = 0;      // the articulation's number (order within the instrument)
+        bool legato = false; // offset = legato transition median
+        double offsetMs = std::numeric_limits<double>::quiet_NaN(); // negative delay to apply, NaN = none yet
+        bool sameArticulation (const SummaryRow& o) const
+        {
+            return collection == o.collection && instrument == o.instrument && index == o.index && articulation == o.articulation;
+        }
+    };
+    std::vector<SummaryRow> earlierSummary;    // runs before the current one
+    juce::String runCollection, runInstrument; // the current run's (the instrument box may change after it)
+    std::vector<SummaryRow> currentSummary() const;
+    std::vector<SummaryRow> summaryRows() const; // earlier runs, updated by the current one
+    // a row with an offset replaces the same articulation's; one without is added only if it is new
+    static void mergeSummary (std::vector<SummaryRow>& into, const std::vector<SummaryRow>& rows);
+    static juce::String offsetText (double offsetMs); // "-85.2", empty for none
+    // Instrument / Articulation / Offset (ms): tab-separated (spreadsheets) or a Markdown table
+    juce::String summaryTable (bool markdown) const;
+    void copySummary();
+    void showSummary (bool);
+    void refreshSummary();
+    bool summaryShown = false;
+    std::vector<SummaryRow> shownSummary; // what summaryList shows
+    class SummaryModel;
+    std::unique_ptr<SummaryModel> summaryModel;
+    juce::TableListBox summaryList;
+    juce::TextButton viewButtons[2] { juce::TextButton { "Articulations" }, juce::TextButton { "Summary" } };
+    juce::TextButton copyButton { juce::CharPointer_UTF8 ("Copy\xe2\x80\xa6") };
+
     juce::TextButton startButton { "Start" }, stopButton { "Stop" }, exportButton { juce::CharPointer_UTF8 ("Export…") };
     juce::ProgressBar progressBar { progress };
     juce::Label etaLabel, nextStepLabel;

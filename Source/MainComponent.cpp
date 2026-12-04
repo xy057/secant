@@ -289,6 +289,82 @@ private:
     int row = -1;
 };
 
+// the summary view's table: MainComponent::shownSummary, one articulation per row
+class MainComponent::SummaryModel : public juce::TableListBoxModel
+{
+public:
+    enum { colInstrument = 1, colArticulation, colOffset };
+
+    explicit SummaryModel (MainComponent& o) : owner (o) {}
+
+    int getNumRows() override { return (int) owner.shownSummary.size(); }
+
+    void paintRowBackground (juce::Graphics& g, int row, int w, int h, bool selected) override
+    {
+        owner.paintRowBackground (g, row, w, h, selected);
+    }
+
+    void paintCell (juce::Graphics& g, int row, int col, int w, int h, bool) override
+    {
+        if (row < 0 || row >= (int) owner.shownSummary.size())
+            return;
+        const auto& r = owner.shownSummary[(size_t) row];
+        const auto& p = ui::colours();
+        g.setFont (ui::font (13.0f));
+        switch (col)
+        {
+            case colInstrument:
+                // once per instrument: the rows below it are its articulations (a copy repeats it on every line)
+                if (row == 0 || ! sameInstrument (owner.shownSummary[(size_t) row - 1], r))
+                {
+                    g.setColour (p.text);
+                    g.drawText (r.instrument, 6, 0, w - 10, h, juce::Justification::centredLeft, true);
+                }
+                break;
+            case colArticulation:
+                g.setColour (p.text);
+                g.drawText (r.articulation, 6, 0, w - 10, h, juce::Justification::centredLeft, true);
+                break;
+            case colOffset:
+            {
+                const auto text = text0 (r.offsetMs);
+                const int right = w - 18;
+                g.setColour (std::isnan (r.offsetMs) ? p.textTertiary : p.text);
+                g.drawText (text, 6, 0, right - 6, h, juce::Justification::centredRight, true);
+                if (r.legato)
+                {
+                    // the table's "L": right in front of the value
+                    const int textW = (int) std::ceil (juce::GlyphArrangement::getStringWidth (ui::font (13.0f), text));
+                    g.setColour (p.textTertiary);
+                    g.setFont (ui::font (11.0f));
+                    g.drawText ("L", 6, 0, juce::jmax (0, right - textW - 6 - 6), h, juce::Justification::centredRight, true);
+                }
+                break;
+            }
+            default: break;
+        }
+    }
+
+    juce::String getCellTooltip (int row, int col) override
+    {
+        if (row < 0 || row >= (int) owner.shownSummary.size() || col != colOffset)
+            return {};
+        const auto& r = owner.shownSummary[(size_t) row];
+        return r.legato ? "Legato: median transition delay (the table's L), as a negative offset"
+                        : "Median onset delay, as a negative offset";
+    }
+
+private:
+    static bool sameInstrument (const SummaryRow& a, const SummaryRow& b) { return a.collection == b.collection && a.instrument == b.instrument; }
+    // the offset as shown: a dash while there is none yet
+    static juce::String text0 (double offsetMs)
+    {
+        const auto t = offsetText (offsetMs);
+        return t.isEmpty() ? utf8 ("\xe2\x80\x93") : t;
+    }
+    MainComponent& owner;
+};
+
 class MainComponent::PluginWindow : public juce::DocumentWindow
 {
 public:
@@ -476,7 +552,8 @@ MainComponent::MainComponent()
     stepBox.setSelectedId (1);
     stepBox.setTooltip ("Which notes of each range are measured.\n"
                         "Lite: 2 random notes from each octave (C to B), one in each half, the same for every "
-                        "articulation. A new draw every run; the log and results show which.");
+                        "articulation, and only the middle dynamic layer. Legato: 3 intervals per note (small, "
+                        "medium, large) and every other spacing. A new draw every run; the log and results show which.");
     addAndMakeVisible (stepBox);
 
     speedBox.addItem ("Offline (max)", 1);
@@ -604,6 +681,36 @@ MainComponent::MainComponent()
     allButton.onClick = [this] { setAllRuns (true); };
     noneButton.onClick = [this] { setAllRuns (false); };
 
+    // --- summary view (in place of the table)
+    summaryModel = std::make_unique<SummaryModel> (*this);
+    summaryList.setModel (summaryModel.get());
+    {
+        auto& sh = summaryList.getHeader();
+        sh.addColumn ("Instrument", SummaryModel::colInstrument, 240, 80);
+        sh.addColumn ("Articulation", SummaryModel::colArticulation, 280, 100);
+        sh.addColumn ("Offset (ms)", SummaryModel::colOffset, 110, 90);
+        sh.setStretchToFitActive (true);
+    }
+    summaryList.setRowHeight (30);
+    summaryList.setHeaderHeight (32);
+    summaryList.setOutlineThickness (0);
+    addChildComponent (summaryList);
+    for (int i = 0; i < 2; ++i)
+    {
+        auto& b = viewButtons[i];
+        b.getProperties().set (ui::segment, true);
+        b.setClickingTogglesState (false);
+        b.onClick = [this, i] { showSummary (i == 1); };
+        addAndMakeVisible (b);
+    }
+    viewButtons[0].setTooltip ("Set up the articulations and follow the run");
+    viewButtons[1].setTooltip ("Instrument, articulation and offset of everything measured since launch. "
+                               "Legato articulations give their transition delay (L).");
+    copyButton.setTooltip ("Copy the summary as a table");
+    copyButton.onClick = [this] { copySummary(); };
+    addChildComponent (copyButton);
+    showSummary (false);
+
     // --- run controls
     startButton.getProperties().set (ui::primary, true);
     progressBar.setPercentageDisplay (false); // the ETA label shows the percentage
@@ -701,10 +808,12 @@ void MainComponent::paintOverChildren (juce::Graphics& g)
     g.drawRoundedRectangle (r.reduced (0.5f), radius, 1.0f);
 
     // an empty table says what fills it
-    if (rows.empty())
+    if (summaryShown ? shownSummary.empty() : rows.empty())
     {
         const auto body = table.getBounds().withTrimmedTop (table.getHeaderHeight()).toFloat();
-        const auto hint = emptyTableHint();
+        const auto hint = summaryShown ? std::pair<juce::String, juce::String> { "Nothing measured yet",
+                                                                                 "Offsets appear here as results come in, for every instrument you run." }
+                                       : emptyTableHint();
         g.setColour (p.textSecondary);
         g.setFont (ui::font (14.0f, true));
         g.drawText (hint.first, body.withTrimmedBottom (body.getHeight() / 2.0f - 2.0f).withTrimmedTop (body.getHeight() / 2.0f - 24.0f),
@@ -892,19 +1001,31 @@ void MainComponent::resized()
     progressBar.setBounds (controls);
     area.removeFromBottom (16);
 
-    // articulations: a toolbar line, then the table
+    // articulations: a toolbar line (the view switch on the right), then the table or the summary
     auto toolbar = area.removeFromTop (rowH);
-    allButton.setBounds (toolbar.removeFromLeft (52));
-    toolbar.removeFromLeft (6);
-    noneButton.setBounds (toolbar.removeFromLeft (60));
-    toolbar.removeFromLeft (14);
-    addArtButton.setBounds (toolbar.removeFromLeft (30));
-    toolbar.removeFromLeft (1);
-    removeArtButton.setBounds (toolbar.removeFromLeft (30));
-    toolbar.removeFromLeft (16);
+    viewButtons[1].setBounds (toolbar.removeFromRight (84));
+    viewButtons[0].setBounds (toolbar.removeFromRight (104));
+    toolbar.removeFromRight (16);
+    if (summaryShown)
+    {
+        copyButton.setBounds (toolbar.removeFromLeft (76));
+        toolbar.removeFromLeft (16);
+    }
+    else
+    {
+        allButton.setBounds (toolbar.removeFromLeft (52));
+        toolbar.removeFromLeft (6);
+        noneButton.setBounds (toolbar.removeFromLeft (60));
+        toolbar.removeFromLeft (14);
+        addArtButton.setBounds (toolbar.removeFromLeft (30));
+        toolbar.removeFromLeft (1);
+        removeArtButton.setBounds (toolbar.removeFromLeft (30));
+        toolbar.removeFromLeft (16);
+    }
     nextStepLabel.setBounds (toolbar);
     area.removeFromTop (10);
     table.setBounds (area.reduced (1)); // inside the border paintOverChildren() draws
+    summaryList.setBounds (table.getBounds());
 }
 
 // ============================================================================ plugin handling
@@ -1628,8 +1749,7 @@ RunSettings MainComponent::collectSettings() const
         s.sampleRate = 48000.0;
     s.numWorkers = (int) workersSlider.getValue();
     const int notesId = stepBox.getSelectedId();
-    s.liteNotesPerOctave = notesId > kLiteIdBase ? notesId - kLiteIdBase : 0;
-    s.noteStep = s.liteNotesPerOctave > 0 ? 1 : juce::jmax (1, notesId);
+    s.noteStep = notesId > kLiteIdBase ? 1 : juce::jmax (1, notesId);
     const int rrId = rrResetBox.getSelectedId();
     s.rrNeverResets = rrId == 2;
     s.rrResetOverrideMs = rrId >= 1000 ? (double) rrId : 0.0;
@@ -1675,6 +1795,9 @@ RunSettings MainComponent::collectSettings() const
         default: s.legatoGapsMs = { 100.0, 250.0, 500.0, 1000.0 }; break;
     }
     s.legatoPrimary = legatoPrimaryBox.getSelectedId() == 2 ? "mid" : legatoPrimaryBox.getSelectedId() == 3 ? "start" : "arrive";
+    // last: Lite thins the legato spacings chosen above
+    if (notesId > kLiteIdBase)
+        applyLite (s, notesId - kLiteIdBase);
     return s;
 }
 
@@ -1800,6 +1923,8 @@ void MainComponent::startRun()
                 all = inRange;
         }
         p.notes = selectNotes (all, settings, liteRanks);
+        if (settings.liteLayers > 0)
+            p.layers = liteLayers (p.art.dynamics.size(), settings.liteLayers); // after attachSine: SINE's layers
         p.playable = all;
         for (auto n : all)
             rangeNotes.addIfNotAlreadyThere (n);
@@ -1844,7 +1969,7 @@ void MainComponent::startRun()
                     perLayer *= 2.0;
                 if (p.category == Category::longNote || p.category == Category::dynamic)
                     perLayer *= 2.0; // tail-subtracted: two renders per hit
-                u += perLayer * p.art.dynamics.size();
+                u += perLayer * p.measuredLayers().size();
             }
         return juce::jmax (1.0, u);
     };
@@ -1856,6 +1981,12 @@ void MainComponent::startRun()
             names.add (noteName (n));
         log ("Lite: " + juce::String (settings.liteNotesPerOctave) + " random notes per octave (seed " + juce::String (settings.liteSeed)
              + "), " + juce::String (playedNotes.size()) + " of " + juce::String (rangeNotes.size()) + " notes: " + names.joinIntoString (" "));
+        juce::StringArray layerText;
+        for (auto& p : c->plans)
+            if (p.art.dynamics.size() > 1)
+                layerText.add (p.art.name + " " + p.art.dynamics[p.measuredLayers().getFirst()]);
+        if (! layerText.isEmpty())
+            log ("Lite: one dynamic layer: " + layerText.joinIntoString (", "));
     }
     for (auto n : playedNotes)
     {
@@ -1878,14 +2009,28 @@ void MainComponent::startRun()
         if (settings.rrNeverResets && shape.roundRobins > 1)
             log ("Warning: " + p.art.name + " has " + juce::String (shape.roundRobins) + " round robins that never reset. "
                  "Its legato transitions will be flagged.");
-        log ("Legato " + p.art.name + ": " + cellText.joinIntoString (", ") + "; " + juce::String (p.art.dynamics.size()) + " layers, RR "
+        const auto layers = p.measuredLayers();
+        log ("Legato " + p.art.name + ": " + cellText.joinIntoString (", ") + "; " + juce::String (layers.size()) + " layers, RR "
              + juce::String (shape.roundRobins) + " (chains of " + juce::String (shape.transitions) + " transitions"
              + (shape.bothStarts ? ", starting on either note" : "") + ")");
+        if (settings.liteLegatoIntervals > 0)
+        {
+            auto semis = [] (int i) { return (i > 0 ? "+" : "") + juce::String (i); };
+            juce::StringArray perNote;
+            for (auto n : p.notes)
+            {
+                juce::StringArray iv;
+                for (auto i : legatoIntervalsFor (n, p, settings))
+                    iv.add (semis (i));
+                perNote.add (noteName (n) + " " + (iv.isEmpty() ? juce::String ("-") : iv.joinIntoString (" ")));
+            }
+            log ("Lite legato " + p.art.name + ": " + perNote.joinIntoString (", "));
+        }
         for (auto n : p.notes)
         {
             const double units = legatoJobUnits (p, n, settings);
             const int transitions = legatoJobTransitions (p, n, settings);
-            for (int d = 0; d < p.art.dynamics.size(); ++d)
+            for (auto d : layers)
             {
                 Job j;
                 j.note = n;
@@ -1901,6 +2046,10 @@ void MainComponent::startRun()
 
     for (auto& j : c->jobs)
         c->totalUnits += j.units;
+    // the previous run's offsets stay in the summary (read before the store forgets them)
+    mergeSummary (earlierSummary, currentSummary());
+    runCollection = collection.name;
+    runInstrument = inst.displayName();
     store.reset (c->plans, settings, inst, collection);
     store.setSineInfo (sineState, planNotes.log);
     for (auto& l : planNotes.log)
@@ -1920,6 +2069,7 @@ void MainComponent::startRun()
     store.setPluginInfo (info);
     c->store = &store;
     ctx = std::move (c);
+    refreshSummary();
 
     log ("Run: " + juce::String ((int) ctx->plans.size()) + " articulations, " + juce::String ((int) ctx->jobs.size())
          + " notes, " + juce::String (settings.numWorkers) + " workers at " + juce::String (settings.sampleRate, 0) + " Hz, pause "
@@ -2091,6 +2241,7 @@ void MainComponent::finishRun()
     }
     updateEnablement();
     table.repaint();
+    refreshSummary();
 }
 
 void MainComponent::exportResults()
@@ -2118,6 +2269,129 @@ void MainComponent::exportResults()
                                   log (m.wasOk() ? "Exported " + expressionMapFileFor (f).getFileName() : "Couldn't export: " + m.getErrorMessage());
                               }
                           });
+}
+
+// ============================================================================ summary
+
+std::vector<MainComponent::SummaryRow> MainComponent::currentSummary() const
+{
+    std::vector<SummaryRow> out;
+    if (ctx == nullptr)
+        return out;
+    for (int pi = 0; pi < (int) ctx->plans.size(); ++pi)
+    {
+        const auto& p = ctx->plans[(size_t) pi];
+        SummaryRow r;
+        r.collection = runCollection;
+        r.instrument = runInstrument;
+        r.articulation = p.art.name;
+        r.index = p.art.index;
+        // legato: only the transitions count (what a legato line plays), not the line's first note
+        r.legato = p.measureLegato;
+        const auto sum = store.summaryFor (pi);
+        const double ms = r.legato ? sum.legatoMedian : sum.median;
+        r.offsetMs = std::isnan (ms) ? ms : -ms;
+        out.push_back (r);
+    }
+    return out;
+}
+
+std::vector<MainComponent::SummaryRow> MainComponent::summaryRows() const
+{
+    auto merged = earlierSummary;
+    mergeSummary (merged, currentSummary());
+    return merged;
+}
+
+void MainComponent::mergeSummary (std::vector<SummaryRow>& into, const std::vector<SummaryRow>& rows)
+{
+    for (auto& r : rows)
+    {
+        auto it = std::find_if (into.begin(), into.end(), [&] (const SummaryRow& x) { return x.sameArticulation (r); });
+        if (it == into.end())
+            into.push_back (r);
+        else if (! std::isnan (r.offsetMs))
+            *it = r; // a later run's result; one that measured nothing keeps the earlier one
+    }
+}
+
+juce::String MainComponent::offsetText (double offsetMs)
+{
+    if (std::isnan (offsetMs))
+        return {};
+    const double v = std::round (offsetMs * 10.0) / 10.0;
+    return juce::String (v == 0.0 ? 0.0 : v, 1); // never "-0.0"
+}
+
+juce::String MainComponent::summaryTable (bool markdown) const
+{
+    auto line = [markdown] (juce::StringArray cells) {
+        for (auto& c : cells)
+            c = c.replaceCharacters ("\t\r\n", "   ");
+        if (! markdown)
+            return cells.joinIntoString ("\t");
+        for (auto& c : cells)
+            c = c.replace ("|", "\\|");
+        return "| " + cells.joinIntoString (" | ") + " |";
+    };
+    juce::StringArray lines;
+    lines.add (line ({ "Instrument", "Articulation", "Offset (ms)" }));
+    if (markdown)
+        lines.add ("| --- | --- | ---: |");
+    for (auto& r : summaryRows())
+        lines.add (line ({ r.instrument, r.articulation, offsetText (r.offsetMs) }));
+    return lines.joinIntoString ("\n") + "\n";
+}
+
+void MainComponent::copySummary()
+{
+    const auto n = (int) summaryRows().size();
+    if (n == 0)
+    {
+        log ("Nothing to copy yet. Run a measurement first.");
+        return;
+    }
+    juce::Component::SafePointer<MainComponent> safe (this);
+    auto copy = [safe, n] (bool markdown) {
+        if (safe == nullptr)
+            return;
+        juce::SystemClipboard::copyTextToClipboard (safe->summaryTable (markdown));
+        safe->log ("Copied the summary (" + juce::String (n) + (n == 1 ? " articulation" : " articulations") + ") as "
+                   + (markdown ? "a Markdown table" : "a tab-separated table"));
+    };
+    juce::PopupMenu m;
+    // tab-separated text pastes into separate cells in Numbers, Excel and Google Sheets
+    m.addItem ("Copy for Spreadsheets", [copy] { copy (false); });
+    m.addItem ("Copy as Markdown", [copy] { copy (true); });
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (copyButton));
+}
+
+void MainComponent::showSummary (bool on)
+{
+    summaryShown = on;
+    for (int i = 0; i < 2; ++i)
+        viewButtons[i].setToggleState ((i == 1) == on, juce::dontSendNotification);
+    table.setVisible (! on);
+    summaryList.setVisible (on);
+    for (auto* b : { &allButton, &noneButton, &addArtButton, &removeArtButton })
+        b->setVisible (! on);
+    copyButton.setVisible (on);
+    refreshSummary();
+    if (! getLocalBounds().isEmpty()) // not yet sized while constructing
+        resized();
+    repaint();
+}
+
+void MainComponent::refreshSummary()
+{
+    if (! summaryShown)
+        return;
+    const bool wasEmpty = shownSummary.empty();
+    shownSummary = summaryRows();
+    summaryList.updateContent();
+    summaryList.repaint();
+    if (wasEmpty != shownSummary.empty())
+        repaint (table.getBounds()); // the empty hint comes or goes
 }
 
 void MainComponent::timerCallback()
@@ -2168,6 +2442,7 @@ void MainComponent::timerCallback()
         {
             shownRevision = rev;
             table.repaint();
+            refreshSummary();
         }
 
         if (! creatingWorkers && std::all_of (workers.begin(), workers.end(), [] (auto& w) { return w->finished(); }))

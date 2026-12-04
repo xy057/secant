@@ -33,6 +33,25 @@ std::array<int, 128> liteNoteRanks (juce::int64 seed);
 // octave; parts outside the range are made up from the octave's other notes (by rank).
 juce::Array<int> liteNotes (const juce::Array<int>& all, int perOctave, const std::array<int, 128>& ranks);
 
+// Lite: `perOctave` notes per octave (above), one dynamic layer, 3 legato intervals per source note
+// and every other legato spacing (liteLegatoGaps). The note step no longer applies.
+void applyLite (RunSettings&, int perOctave);
+
+// Lite: the middle `count` of `numLayers` dynamic layers (upper middle for an even count: f of p f,
+// mf of p mf f); every layer for count <= 0.
+juce::Array<int> liteLayers (int numLayers, int count);
+
+// Lite: every other legato spacing counted from the slowest (100 250 500 1000 -> 250 1000). Each of the
+// player's speed zones is still played (buildLegatoCells adds a spacing inside any zone left out).
+std::vector<double> liteLegatoGaps (std::vector<double> gaps);
+
+// The legato intervals measured from `note` (semitones up, 0 = unison first if on) that reach a
+// playable note of the articulation: the configured ones, or in Lite (liteLegatoIntervals > 0) that many
+// of them, one from each equal part of the configured list (small, medium, large), drawn from liteSeed
+// and the note. Every worker draws the same; other notes get other intervals, so the run still covers
+// the whole list.
+juce::Array<int> legatoIntervalsFor (int note, const ArticulationPlan&, const RunSettings&);
+
 // The legato grid of one articulation: one velocity per velocity zone x the configured note
 // spacings, plus a spacing inside every speed zone that none of them reaches.
 std::vector<LegatoCell> buildLegatoCells (const ArticulationPlan&, const RunSettings&);

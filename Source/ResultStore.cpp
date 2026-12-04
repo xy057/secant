@@ -125,7 +125,7 @@ void ResultStore::setSineInfo (const SineState& st, const juce::StringArray& not
 int64_t ResultStore::totalJobsForLocked (size_t planIdx) const
 {
     const auto& p = plans[planIdx];
-    return p.notes.size() + (p.measureLegato ? (int64_t) p.notes.size() * p.art.dynamics.size() : 0);
+    return p.notes.size() + (p.measureLegato ? (int64_t) p.notes.size() * p.measuredLayers().size() : 0);
 }
 
 void ResultStore::log (const juce::String& line)
@@ -598,7 +598,11 @@ juce::var ResultStore::toJson() const
         r->setProperty ("noteStep", settings.noteStep);
         r->setProperty ("liteNotesPerOctave", settings.liteNotesPerOctave);
         if (settings.liteNotesPerOctave > 0)
+        {
             r->setProperty ("liteSeed", settings.liteSeed);
+            r->setProperty ("liteLayers", settings.liteLayers);
+            r->setProperty ("liteLegatoIntervals", settings.liteLegatoIntervals);
+        }
         r->setProperty ("confirmCycle", settings.confirmCycle);
         r->setProperty ("confirmHits", settings.confirmHits);
         r->setProperty ("maxHitsPerSeries", settings.maxHitsPerSeries);
@@ -728,6 +732,8 @@ juce::var ResultStore::toJson() const
             o->setProperty ("name", plan.art.dynamics[d]);
             o->setProperty ("velocity", plan.velocityToSend (d));
             o->setProperty ("cc1", plan.cc1For (d));
+            if (! plan.measuresLayer (d))
+                o->setProperty ("measured", false); // Lite: one layer only
             dyn.add (juce::var (o));
         }
         a->setProperty ("dynamics", dyn);
@@ -785,7 +791,7 @@ juce::var ResultStore::toJson() const
         }
 
         auto* byDyn = new juce::DynamicObject();
-        for (int d = 0; d < plan.art.dynamics.size(); ++d)
+        for (auto d : plan.measuredLayers())
         {
             std::vector<const Hit*> sub;
             for (auto* h : originals)

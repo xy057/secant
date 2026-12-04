@@ -29,6 +29,11 @@ struct RunSettings
     // liteSeed draws them (logged and saved with the results, so a run can be repeated).
     int liteNotesPerOctave = 0;
     juce::int64 liteSeed = 0;
+    // Lite (> 0): only this many dynamic layers per articulation, the middle ones (liteLayers)
+    int liteLayers = 0;
+    // Lite (> 0): this many legato intervals per source note instead of every one, drawn per note from
+    // liteSeed, one from each part of the chosen range (legatoIntervalsFor)
+    int liteLegatoIntervals = 0;
     // Round-robin discovery: keep playing the same note/layer until a hit repeats an
     // earlier one (= the RR cycle closed), then optionally one more hit to confirm.
     bool confirmCycle = true;
@@ -156,12 +161,24 @@ struct ArticulationPlan
     DynamicsSource dynSource = DynamicsSource::velocity;
     Category category = Category::shortNote;
     juce::Array<int> notes;        // after noteStep thinning / Lite selection
+    juce::Array<int> layers;       // dynamic layers measured (indices into art.dynamics), empty = every one
 
-    bool hasSine = false;          // the player's own configuration for this articulation (SINE state)
+    bool hasSine = false;         // the player's own configuration for this articulation (SINE state)
     SineArticulation sine;
     bool measureLegato = false;    // legato transitions are measured for this articulation
     std::vector<LegatoCell> legatoCells;
     juce::Array<int> playable;     // every playable note (legato targets)
+
+    // the layers played, in order. The others keep their place: velocities and CC1 values are those of the full set.
+    juce::Array<int> measuredLayers() const
+    {
+        juce::Array<int> out;
+        for (int d = 0; d < art.dynamics.size(); ++d)
+            if (layers.isEmpty() || layers.contains (d))
+                out.add (d);
+        return out;
+    }
+    bool measuresLayer (int d) const { return d >= 0 && d < art.dynamics.size() && (layers.isEmpty() || layers.contains (d)); }
 
     // round robins according to the player (0 = unknown / random)
     int expectedRoundRobins() const { return hasSine && ! sine.randomRR ? sine.roundRobins : 0; }
@@ -206,7 +223,7 @@ struct ArticulationPlan
     }
     int velocityToSend (int layer) const { return dynSource == DynamicsSource::velocity ? velocityFor (layer) : 100; }
     // expected hits per note if the docs' RR count is right (progress estimate only)
-    int expectedHitsPerNote (int confirmHits) const { return art.dynamics.size() * (art.roundRobins + 1 + confirmHits); }
+    int expectedHitsPerNote (int confirmHits) const { return measuredLayers().size() * (art.roundRobins + 1 + confirmHits); }
 };
 
 // One job = one note: a single worker (= one plugin instance with its own RR counters) plays

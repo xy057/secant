@@ -57,6 +57,67 @@ juce::Array<int> liteNotes (const juce::Array<int>& all, int perOctave, const st
     return out;
 }
 
+void applyLite (RunSettings& s, int perOctave)
+{
+    if (perOctave <= 0)
+        return;
+    s.liteNotesPerOctave = perOctave;
+    s.noteStep = 1;
+    s.liteLayers = 1;
+    s.liteLegatoIntervals = 3;
+    s.legatoGapsMs = liteLegatoGaps (s.legatoGapsMs);
+}
+
+juce::Array<int> liteLayers (int numLayers, int count)
+{
+    juce::Array<int> out;
+    count = count <= 0 ? numLayers : juce::jmin (count, numLayers);
+    for (int d = (numLayers - count + 1) / 2, k = 0; k < count; ++d, ++k)
+        out.add (d);
+    return out;
+}
+
+std::vector<double> liteLegatoGaps (std::vector<double> gaps)
+{
+    std::sort (gaps.begin(), gaps.end());
+    std::vector<double> out;
+    for (int i = (int) gaps.size() - 1; i >= 0; i -= 2)
+        out.insert (out.begin(), gaps[(size_t) i]);
+    return out;
+}
+
+juce::Array<int> legatoIntervalsFor (int note, const ArticulationPlan& p, const RunSettings& s)
+{
+    juce::Array<int> all = s.legatoIntervals, out;
+    all.sort();
+    if (s.legatoUnison && p.playable.contains (note))
+        out.add (0);
+    auto reaches = [&] (int i) { return p.playable.contains (note + i); };
+    const int n = s.liteLegatoIntervals;
+    if (n <= 0 || all.size() <= n)
+    {
+        for (auto i : all)
+            if (reaches (i))
+                out.add (i);
+        return out;
+    }
+    // juce::Random again (the same intervals on every platform); one stream per note
+    juce::Random rng (s.liteSeed * 128 + juce::jlimit (0, 127, note));
+    rng.nextInt(); // neighbouring seeds start close together
+    for (int part = 0; part < n; ++part)
+    {
+        // the part's intervals that stay inside the range (none near its top: the part is skipped)
+        juce::Array<int> options;
+        for (int k = part * all.size() / n; k < (part + 1) * all.size() / n; ++k)
+            if (reaches (all[k]))
+                options.add (all[k]);
+        const int pick = rng.nextInt (juce::jmax (1, options.size())); // drawn either way: later parts keep their draw
+        if (! options.isEmpty())
+            out.add (options[pick]);
+    }
+    return out;
+}
+
 juce::Array<int> selectNotes (const juce::Array<int>& all, const RunSettings& s, const std::array<int, 128>& liteRanks)
 {
     if (s.liteNotesPerOctave > 0)
@@ -152,9 +213,7 @@ double legatoRenderUnits (const ArticulationPlan& p, const RunSettings& s, int n
 double legatoJobUnits (const ArticulationPlan& p, int note, const RunSettings& s)
 {
     const auto shape = legatoChainShape (p, s);
-    juce::Array<int> intervals = s.legatoIntervals;
-    if (s.legatoUnison)
-        intervals.insert (0, 0);
+    const auto intervals = legatoIntervalsFor (note, p, s);
     double u = 0;
     for (auto& cell : p.legatoCells)
         for (auto i : intervals)
@@ -175,11 +234,8 @@ double legatoJobUnits (const ArticulationPlan& p, int note, const RunSettings& s
 int legatoJobTransitions (const ArticulationPlan& p, int note, const RunSettings& s)
 {
     const auto shape = legatoChainShape (p, s);
-    juce::Array<int> intervals = s.legatoIntervals;
-    if (s.legatoUnison)
-        intervals.insert (0, 0);
     int n = 0;
-    for (auto i : intervals)
+    for (auto i : legatoIntervalsFor (note, p, s))
         if (p.playable.contains (note + i))
             n += (shape.bothStarts && i != 0 ? 2 : 1) * shape.transitions;
     return n * (int) p.legatoCells.size();

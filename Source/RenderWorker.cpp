@@ -524,8 +524,10 @@ void RenderWorker::runJob (const Job& job)
         }
         std::vector<Hit> out;
         std::vector<Series> seriesOut;
-        for (int d = 0; d < plan.art.dynamics.size() && ! threadShouldExit(); ++d)
+        for (auto d : plan.measuredLayers())
         {
+            if (threadShouldExit())
+                break;
             const auto& s = ctx.settings;
             const auto& timing = s.timing.at (plan.category);
             if (s.subtractTailsForLongNotes && ! s.rrNeverResets && plan.category != Category::shortNote && plan.category != Category::phrase)
@@ -902,9 +904,7 @@ void RenderWorker::runLegatoJob (int planIdx, int note, int d)
     lp.stableToMs = juce::jmin (lp.stableToMs, s.legatoCaptureMs);
     lp.stableFromMs = juce::jmin (lp.stableFromMs, 0.5 * lp.stableToMs);
 
-    juce::Array<int> intervals = s.legatoIntervals;
-    if (s.legatoUnison)
-        intervals.insert (0, 0);
+    const auto intervals = legatoIntervalsFor (note, plan, s);
 
     for (int ci = 0; ci < (int) plan.legatoCells.size() && ! threadShouldExit(); ++ci)
     {
